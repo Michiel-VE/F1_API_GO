@@ -25,4 +25,9 @@ resource "aws_api_gateway_gateway_response" "throttled_429" {
     "gatewayresponse.header.Access-Control-Allow-Origin"      = "'https://f1.michielve.be'"
     "gatewayresponse.header.Access-Control-Allow-Credentials" = "'true'"
   }
+
+  # Keep AWS's default JSON body; without this the provider plans to remove it.
+  response_templates = {
+    "application/json" = "{\"message\":$context.error.messageString}"
+  }
 }

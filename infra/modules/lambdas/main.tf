@@ -61,29 +61,6 @@ resource "aws_lambda_alias" "f1_lambda_alias" {
 }
 
 # ---------------------------------------------------------------------------
-# Warmer
-# ---------------------------------------------------------------------------
-
-resource "aws_cloudwatch_event_rule" "api_warmer" {
-  name                = "f1-api-warmer"
-  description         = "Keeps main API Lambda warm to avoid cold starts"
-  schedule_expression = "rate(10 minutes)"
-}
-
-resource "aws_cloudwatch_event_target" "api_warmer_target" {
-  rule      = aws_cloudwatch_event_rule.api_warmer.name
-  target_id = "api-warmer"
-  arn       = aws_lambda_function.f1_lambda.arn
-}
-
-resource "aws_lambda_permission" "allow_warmer_eventbridge" {
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.f1_lambda.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.api_warmer.arn
-}
-
-# ---------------------------------------------------------------------------
 # Race Updater
 # ---------------------------------------------------------------------------
 
