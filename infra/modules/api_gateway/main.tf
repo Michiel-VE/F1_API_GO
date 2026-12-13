@@ -14,6 +14,9 @@ resource "aws_api_gateway_rest_api" "f1_api" {
   name               = "f1-api-gateway"
   endpoint_configuration { types = ["REGIONAL"] }
   binary_media_types = ["*/*"]
+
+  security_policy      = "SecurityPolicy_TLS13_1_3_2025_09"
+  endpoint_access_mode = "STRICT"
 }
 
 resource "aws_api_gateway_resource" "api" {
