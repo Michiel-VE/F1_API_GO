@@ -56,10 +56,10 @@ module "api_gateway" {
 }
 terraform {
   backend "s3" {
-    bucket         = "f1-api-tfstate"
-    key            = "f1-api/terraform.tfstate"
-    region         = "eu-north-1"
+    bucket       = "f1-api-tfstate"
+    key          = "f1-api/terraform.tfstate"
+    region       = "eu-north-1"
     use_lockfile = true
-    encrypt        = true
+    encrypt      = true
   }
 }
