@@ -27,6 +27,11 @@ resource "aws_cloudwatch_log_group" "race_result_logs" {
   retention_in_days = 30
 }
 
+resource "aws_cloudwatch_log_group" "season_updater_logs" {
+  name              = "/aws/lambda/f1-api-season-updater"
+  retention_in_days = 30
+}
+
 # ---------------------------------------------------------------------------
 # Main API Lambda
 # ---------------------------------------------------------------------------
@@ -226,4 +231,46 @@ resource "aws_lambda_permission" "allow_race_result_eventbridge" {
   function_name = aws_lambda_function.race_result_scheduler.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.race_result_schedule.arn
+}
+
+# ---------------------------------------------------------------------------
+# Season Updater (runs once a year in December)
+# ---------------------------------------------------------------------------
+
+resource "aws_lambda_function" "season_scheduler" {
+  function_name = "f1-api-season-updater"
+  role          = var.lambda_role_arn
+  package_type  = "Image"
+  image_uri     = var.image_uri
+  timeout       = 60
+  memory_size   = 1024
+
+  environment {
+    variables = {
+      ENV                       = var.env
+      APP_SECRET_NAME           = var.app_secret_name
+      RUN_MODE                  = "scraper-season"
+      AWS_LWA_PASS_THROUGH_PATH = "/events"
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.season_updater_logs]
+}
+
+resource "aws_cloudwatch_event_rule" "season_schedule" {
+  name                = "f1-api-season-schedule"
+  schedule_expression = "cron(0 3 18 12 ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "season_target" {
+  rule      = aws_cloudwatch_event_rule.season_schedule.name
+  target_id = "season-updater"
+  arn       = aws_lambda_function.season_scheduler.arn
+}
+
+resource "aws_lambda_permission" "allow_season_eventbridge" {
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.season_scheduler.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.season_schedule.arn
 }

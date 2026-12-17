@@ -105,6 +105,7 @@ type DriverRaceResultRepository interface {
 
 type RaceRepository interface {
 	FindAllFinishedRacesMissingResults(ctx context.Context, now time.Time, seasonName string) ([]models.Race, error)
+	FindAllFinishedRacesMissingResultsForDriver(ctx context.Context, now time.Time, seasonName string, driverID uuid.UUID) ([]models.Race, error)
 	FindFirstFinishedRaceMissingResults(ctx context.Context, now time.Time, seasonName string) (*models.Race, error)
 	FindCompletedNonSprintRaces(ctx context.Context, now time.Time, seasonName string) ([]models.Race, error)
 	FindByName(ctx context.Context, name string) (*Race, error)

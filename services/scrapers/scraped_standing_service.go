@@ -221,10 +221,7 @@ func (s *ScrapedStandingService) UpdateDriverAndPointsFromScraperForSeason(ctx c
 }
 
 func driverCacheKey(d *ScrapedStanding) string {
-	if d.DriverCode != "" {
-		return "code:" + d.DriverCode
-	}
-	return "name:" + strings.ToLower(d.FirstName+"|"+d.LastName)
+	return "code:" + d.DriverCode + "|name:" + strings.ToLower(strings.TrimSpace(d.FirstName)+"|"+strings.TrimSpace(d.LastName))
 }
 
 func (s *ScrapedStandingService) findDriver(ctx context.Context, data *ScrapedStanding, cache map[string]*models.Driver) (*models.Driver, error) {
@@ -240,6 +237,13 @@ func (s *ScrapedStandingService) findDriver(ctx context.Context, data *ScrapedSt
 		if driver, err = s.driverRepository.FindByDriverCode(ctx, data.DriverCode); err != nil {
 			return nil, fmt.Errorf("driver lookup by code failed: %w", err)
 		}
+	}
+	if driver != nil && data.LastName != "" && !surnameMatches(driver, data.LastName) {
+		s.logger.Warn("Driver code belongs to a different driver - looking up by name instead",
+			slog.String("code", data.DriverCode),
+			slog.String("stored", driver.Firstname+" "+driver.Lastname),
+			slog.String("scraped", data.FirstName+" "+data.LastName))
+		driver = nil
 	}
 	if driver == nil && data.FirstName != "" && data.LastName != "" {
 		if driver, err = s.driverRepository.FindByFirstNameAndLastNameIgnoreCase(ctx, data.FirstName, data.LastName); err != nil {
@@ -308,16 +312,37 @@ func (s *ScrapedStandingService) findDriver(ctx context.Context, data *ScrapedSt
 // team names/short names in f1_api.team. Constructor checks come before
 // engine/supplier checks so strings like "Haas Ferrari" or "Alfa Romeo Ferrari"
 // never misclassify as Ferrari.
+// constructorTokens are the names that identify a constructor in a scraped team
+// string. Engine suppliers appear in the same strings ("McLaren Renault",
+// "Force India Mercedes"), so constructorToken picks the one that appears
+// FIRST: the constructor is named before its engine.
+var constructorTokens = []string{
+	"haas", "alfa romeo", "kick sauber", "sauber", "aston martin", "racing point",
+	"force india", "alpine", "renault", "toro rosso", "alphatauri", "racing bulls",
+	"red bull", "mclaren", "williams", "audi", "cadillac", "ferrari", "mercedes",
+}
+
+func constructorToken(name string) string {
+	best, bestIdx := "", -1
+	for _, tok := range constructorTokens {
+		if idx := strings.Index(name, tok); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			best, bestIdx = tok, idx
+		}
+	}
+	return best
+}
+
 func constructorKeys(scraped string) []string {
 	name := strings.ToLower(strings.TrimSpace(scraped))
 	if name == "" {
 		return nil
 	}
+	tok := constructorToken(name)
 
 	switch {
-	case strings.Contains(name, "haas"):
+	case tok == "haas":
 		return []string{"tgr haas f1 team", "haas f1 team", "haas ferrari"}
-	case strings.Contains(name, "alfa romeo") || strings.Contains(name, "kick sauber") || strings.Contains(name, "sauber"):
+	case tok == "alfa romeo" || tok == "kick sauber" || tok == "sauber":
 		return []string{
 			"audi revolut f1 team",
 			"audi",
@@ -326,19 +351,19 @@ func constructorKeys(scraped string) []string {
 			"kick sauber ferrari",
 			"alfa romeo ferrari",
 		}
-	case strings.Contains(name, "aston martin") || strings.Contains(name, "racing point"):
+	case tok == "aston martin" || tok == "racing point" || tok == "force india":
 		return []string{
 			"aston martin aramco formula one team",
 			"aston martin",
 			"aston martin aramco mercedes",
 		}
-	case strings.Contains(name, "alpine") || strings.Contains(name, "renault"):
+	case tok == "alpine" || tok == "renault":
 		return []string{
 			"bwt alpine formula one team",
 			"alpine",
 			"alpine renault",
 		}
-	case strings.Contains(name, "toro rosso") || strings.Contains(name, "alphatauri") || strings.Contains(name, "racing bulls") || name == "rb" || strings.HasPrefix(name, "rb "):
+	case tok == "toro rosso" || tok == "alphatauri" || tok == "racing bulls" || name == "rb" || strings.HasPrefix(name, "rb "):
 		return []string{
 			"visa cash app racing bulls formula one team",
 			"racing bulls",
@@ -347,31 +372,31 @@ func constructorKeys(scraped string) []string {
 			"scuderia toro rosso honda",
 			"toro rosso",
 		}
-	case strings.Contains(name, "red bull"):
+	case tok == "red bull":
 		return []string{
 			"oracle red bull racing",
 			"red bull racing",
 			"red bull racing honda rbpt",
 		}
-	case strings.Contains(name, "mclaren"):
+	case tok == "mclaren":
 		return []string{
 			"mclaren mastercard f1 team",
 			"mclaren",
 			"mclaren mercedes",
 		}
-	case strings.Contains(name, "williams"):
+	case tok == "williams":
 		return []string{
 			"atlassian williams f1 team",
 			"williams",
 			"williams mercedes",
 		}
-	case strings.Contains(name, "audi"):
+	case tok == "audi":
 		return []string{"audi revolut f1 team", "audi"}
-	case strings.Contains(name, "cadillac"):
+	case tok == "cadillac":
 		return []string{"cadillac formula 1 team", "cadillac"}
-	case strings.Contains(name, "ferrari"):
+	case tok == "ferrari":
 		return []string{"scuderia ferrari hp", "ferrari"}
-	case strings.Contains(name, "mercedes"):
+	case tok == "mercedes":
 		return []string{"mercedes-amg petronas formula one team", "mercedes"}
 	default:
 		return []string{name}
@@ -384,45 +409,48 @@ func deriveSeasonShortName(scrapedTeam string, matchedTeam *Team) string {
 		return matchedTeam.ShortName
 	}
 	lower := strings.ToLower(raw)
+	tok := constructorToken(lower)
 
 	switch {
-	case strings.Contains(lower, "haas"):
+	case tok == "haas":
 		return "Haas F1 Team"
-	case strings.Contains(lower, "alfa romeo"):
+	case tok == "alfa romeo":
 		return "Alfa Romeo"
-	case strings.Contains(lower, "kick sauber"):
+	case tok == "kick sauber":
 		return "Kick Sauber"
-	case strings.Contains(lower, "sauber"):
+	case tok == "sauber":
 		return "Sauber"
-	case strings.Contains(lower, "aston martin"):
+	case tok == "aston martin":
 		return "Aston Martin"
-	case strings.Contains(lower, "racing point"):
+	case tok == "racing point":
 		return "Racing Point"
-	case strings.Contains(lower, "alpine"):
+	case tok == "force india":
+		return "Force India"
+	case tok == "alpine":
 		return "Alpine"
-	case strings.Contains(lower, "renault"):
+	case tok == "renault":
 		return "Renault"
-	case strings.Contains(lower, "toro rosso"):
+	case tok == "toro rosso":
 		return "Toro Rosso"
-	case strings.Contains(lower, "alphatauri"):
+	case tok == "alphatauri":
 		return "AlphaTauri"
-	case strings.Contains(lower, "racing bulls"):
+	case tok == "racing bulls":
 		return "Racing Bulls"
 	case lower == "rb" || strings.HasPrefix(lower, "rb "):
 		return "RB"
-	case strings.Contains(lower, "red bull"):
+	case tok == "red bull":
 		return "Red Bull Racing"
-	case strings.Contains(lower, "mclaren"):
+	case tok == "mclaren":
 		return "McLaren"
-	case strings.Contains(lower, "williams"):
+	case tok == "williams":
 		return "Williams"
-	case strings.Contains(lower, "audi"):
+	case tok == "audi":
 		return "Audi"
-	case strings.Contains(lower, "cadillac"):
+	case tok == "cadillac":
 		return "Cadillac"
-	case strings.Contains(lower, "ferrari"):
+	case tok == "ferrari":
 		return "Ferrari"
-	case strings.Contains(lower, "mercedes"):
+	case tok == "mercedes":
 		return "Mercedes"
 	default:
 		if matchedTeam.ShortName != "" {

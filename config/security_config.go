@@ -103,6 +103,7 @@ func registerPublicRoutes(
 	g.GET("/drivers/lastname/:lastName", drivers.GetDriverByLastName)
 	g.GET("/drivers/name/:name/career-history", drivers.GetDriverCareerHistory)
 	g.GET("/drivers/season/:season", drivers.GetDriversBySeason)
+	g.GET("/drivers/:id", drivers.GetDriverByID)
 	g.GET("/drivers/:id/race-results", drivers.GetDriverRaceResults)
 
 	// Teams

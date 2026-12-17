@@ -12,7 +12,7 @@ import (
 type discoveredRace struct {
 	name     string
 	slug     string
-	date     string    // raw text from the index, e.g. "23 Aug"
+	date     string    // raw text from the index, e.g. "23 Aug" or "Mar 26"
 	raceDate time.Time // parsed race day (UTC midnight); zero if it could not be parsed
 	url      string
 }
@@ -34,20 +34,32 @@ const (
 	maxWeekendDays     = 7
 )
 
-var indexDatePattern = regexp.MustCompile(`(\d{1,2})\s+([A-Za-z]{3})`)
+var (
+	dayMonthPattern = regexp.MustCompile(`(\d{1,2})\s+([A-Za-z]{3})`)
+	monthDayPattern = regexp.MustCompile(`([A-Za-z]{3})\s+(\d{1,2})`)
+)
 
-// parseIndexDate turns "23 Aug" (or "21 - 23 Aug", "3 Aug") into a UTC date in
-// the given season year. For ranges it returns the last date in the text.
+// parseIndexDate turns dates such as "23 Aug", "21 - 23 Aug", "Mar 26", or
+// "Apr 09" into a UTC date in the given season year. For ranges it uses the
+// last matching date in the text.
 func parseIndexDate(text string, year int) (time.Time, bool) {
-	m := indexDatePattern.FindStringSubmatch(text)
-	if m == nil {
-		return time.Time{}, false
+	if matches := dayMonthPattern.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		last := matches[len(matches)-1]
+		t, err := time.Parse("2 Jan 2006", fmt.Sprintf("%s %s %d", last[1], last[2], year))
+		if err == nil {
+			return t, true
+		}
 	}
-	t, err := time.Parse("2 Jan 2006", fmt.Sprintf("%s %s %d", m[1], m[2], year))
-	if err != nil {
-		return time.Time{}, false
+
+	if matches := monthDayPattern.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		last := matches[len(matches)-1]
+		t, err := time.Parse("Jan 2 2006", fmt.Sprintf("%s %s %d", last[1], last[2], year))
+		if err == nil {
+			return t, true
+		}
 	}
-	return t, true
+
+	return time.Time{}, false
 }
 
 func dateOnly(t time.Time) time.Time {

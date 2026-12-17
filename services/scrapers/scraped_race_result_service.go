@@ -69,7 +69,17 @@ func isCancelledRaceName(name string) bool {
 }
 
 func (s *ScrapedRaceResultService) UpdatePendingRaceResults(ctx context.Context, year string) error {
-	s.logger.Info("Syncing completed race results up to current date.", slog.String("year", year))
+	return s.UpdatePendingRaceResultsForDriver(ctx, year, nil)
+}
+
+func (s *ScrapedRaceResultService) UpdatePendingRaceResultsForDriver(ctx context.Context, year string, driverID *uuid.UUID) error {
+	if driverID != nil {
+		s.logger.Info("Syncing completed race results for driver.",
+			slog.String("year", year),
+			slog.String("driver_id", driverID.String()))
+	} else {
+		s.logger.Info("Syncing completed race results up to current date.", slog.String("year", year))
+	}
 
 	now := time.Now()
 
@@ -94,7 +104,12 @@ func (s *ScrapedRaceResultService) UpdatePendingRaceResults(ctx context.Context,
 		s.logger.Warn("Failed to backfill sprint flags", slog.String("error", err.Error()))
 	}
 
-	pendingModelRaces, err := s.raceRepository.FindAllFinishedRacesMissingResults(ctx, now, year)
+	var pendingModelRaces []models.Race
+	if driverID != nil {
+		pendingModelRaces, err = s.raceRepository.FindAllFinishedRacesMissingResultsForDriver(ctx, now, year, *driverID)
+	} else {
+		pendingModelRaces, err = s.raceRepository.FindAllFinishedRacesMissingResults(ctx, now, year)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to look up races missing results: %w", err)
 	}
@@ -429,25 +444,55 @@ func (s *ScrapedRaceResultService) parseAndSaveRow(ctx context.Context, row *goq
 		return rowSkipped, fmt.Sprintf("could not extract driver code from %q", strings.TrimSpace(cells.Eq(2).Text())), nil
 	}
 
-	driver, err := s.driverRepository.FindByDriverCode(ctx, driverCode)
-	if err != nil {
-		return rowSkipped, "", fmt.Errorf("driver lookup failed for code %q: %w", driverCode, err)
+	driverFirst, driverLast, _ := parseDriverCell(cells.Eq(2).Text())
+	if driverFirst == "" {
+		driverFirst = driverCode
 	}
+	if driverLast == "" {
+		driverLast = driverCode
+	}
+
+	var driver *models.Driver
+	var err error
+
+	if driverLast != driverCode {
+		byName, nameErr := s.findDriverByName(ctx, driverFirst, driverLast)
+		if nameErr != nil {
+			return rowSkipped, "", fmt.Errorf("driver lookup by name failed for %q: %w", driverFirst+" "+driverLast, nameErr)
+		}
+		driver = byName
+	}
+
 	if driver == nil {
-		// Auto-create missing historical driver on-the-fly if not found in DB
+		driver, err = s.driverRepository.FindByDriverCode(ctx, driverCode)
+		if err != nil {
+			return rowSkipped, "", fmt.Errorf("driver lookup failed for code %q: %w", driverCode, err)
+		}
+		if driver != nil && driverLast != driverCode && !surnameMatches(driver, driverLast) {
+			s.logger.Warn("Driver code belongs to a different driver",
+				slog.String("code", driverCode),
+				slog.String("stored", driver.Firstname+" "+driver.Lastname),
+				slog.String("scraped", driverFirst+" "+driverLast))
+			driver = nil
+		}
+	}
+
+	if driver == nil {
 		now := time.Now()
 		driver = &models.Driver{
 			ID:         uuid.New(),
 			DriverCode: driverCode,
-			Firstname:  driverCode,
-			Lastname:   driverCode,
+			Firstname:  driverFirst,
+			Lastname:   driverLast,
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
 		if err := s.driverRepository.Save(ctx, driver); err != nil {
 			return rowSkipped, "", fmt.Errorf("failed to auto-create historical driver for code %q: %w", driverCode, err)
 		}
-		s.logger.Info("Auto-created missing historical driver from race result", slog.String("code", driverCode))
+		s.logger.Info("Auto-created missing historical driver from race result",
+			slog.String("code", driverCode),
+			slog.String("driver", driverFirst+" "+driverLast))
 	}
 
 	exists, err := s.driverRaceResultRepository.ExistsByDriverAndRaceAndSeason(ctx, driver, race, season)
@@ -488,6 +533,18 @@ func (s *ScrapedRaceResultService) parseAndSaveRow(ctx context.Context, row *goq
 	}
 
 	return rowSaved, "", nil
+}
+
+// findDriverByName looks a driver up by full name. It uses a type assertion so
+// it works with any driver repository that offers the lookup (yours does).
+func (s *ScrapedRaceResultService) findDriverByName(ctx context.Context, first, last string) (*models.Driver, error) {
+	finder, ok := s.driverRepository.(interface {
+		FindByFirstNameAndLastNameIgnoreCase(ctx context.Context, firstname, lastname string) (*models.Driver, error)
+	})
+	if !ok || first == "" || last == "" {
+		return nil, nil
+	}
+	return finder.FindByFirstNameAndLastNameIgnoreCase(ctx, first, last)
 }
 
 func parsePoints(raw string) (float64, error) {

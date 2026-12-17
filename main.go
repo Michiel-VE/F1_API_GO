@@ -45,10 +45,16 @@ func (a *seasonRepoAdapter) FindBySeasonName(ctx context.Context, name string) (
 }
 
 func (a *seasonRepoAdapter) Save(ctx context.Context, s *scrapers.Season) (*scrapers.Season, error) {
-	m := &models.Season{ID: s.ID, SeasonName: s.SeasonName, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt}
+	m := &models.Season{SeasonName: s.SeasonName}
+	m.ID = s.ID
+	m.CreatedAt = s.CreatedAt
+	m.UpdatedAt = s.UpdatedAt
 	if err := a.repo.Save(ctx, m); err != nil {
 		return nil, err
 	}
+	s.ID = m.ID
+	s.CreatedAt = m.CreatedAt
+	s.UpdatedAt = m.UpdatedAt
 	return s, nil
 }
 
@@ -71,6 +77,10 @@ func toScraperRace(m *models.Race) *scrapers.Race {
 
 func (a *raceRepoAdapter) FindAllFinishedRacesMissingResults(ctx context.Context, now time.Time, season string) ([]models.Race, error) {
 	return a.repo.FindAllFinishedRacesMissingResults(ctx, now, season)
+}
+
+func (a *raceRepoAdapter) FindAllFinishedRacesMissingResultsForDriver(ctx context.Context, now time.Time, season string, driverID uuid.UUID) ([]models.Race, error) {
+	return a.repo.FindAllFinishedRacesMissingResultsForDriver(ctx, now, season, driverID)
 }
 
 func (a *raceRepoAdapter) FindFirstFinishedRaceMissingResults(ctx context.Context, now time.Time, season string) (*models.Race, error) {
@@ -553,12 +563,19 @@ var cachesToEvict = map[string][]string{
 
 func runScraper(ctx context.Context, db *gorm.DB, redisClient *redis.Client, notifier *alerts.Notifier, runMode string) error {
 	runErr := executeRunMode(ctx, db, runMode)
+	runYear := os.Getenv("RUN_YEAR")
 
 	if runErr != nil && notifier != nil {
 		alertCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if notifyErr := notifier.NotifyScraperFailure(alertCtx, runMode, os.Getenv("RUN_YEAR"), runErr); notifyErr != nil {
+		if notifyErr := notifier.NotifyScraperFailure(alertCtx, runMode, runYear, runErr); notifyErr != nil {
 			log.Printf("WARN: Failed to send scraper failure alert: %v", notifyErr)
+		}
+	} else if runErr == nil && notifier != nil {
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if notifyErr := notifier.NotifyScraperSuccess(notifyCtx, runMode, runYear); notifyErr != nil {
+			log.Printf("WARN: Failed to send scraper success email: %v", notifyErr)
 		}
 	}
 
@@ -597,6 +614,33 @@ func forEachSeason(years []string, fn func(year string) error) error {
 	return errors.Join(errs...)
 }
 
+func ensureUpcomingSeason(ctx context.Context, seasonRepo *repository.SeasonRepository, now time.Time, explicitYear string) error {
+	seasonName := strings.TrimSpace(explicitYear)
+	if seasonName == "" {
+		if now.Month() == time.December {
+			seasonName = strconv.Itoa(now.Year() + 1)
+		} else {
+			seasonName = strconv.Itoa(now.Year())
+		}
+	}
+
+	existing, err := seasonRepo.FindBySeasonName(ctx, seasonName)
+	if err != nil {
+		return fmt.Errorf("lookup season %s: %w", seasonName, err)
+	}
+	if existing != nil {
+		log.Printf("Season %s already exists", seasonName)
+		return nil
+	}
+
+	season := &models.Season{SeasonName: seasonName}
+	if err := seasonRepo.Save(ctx, season); err != nil {
+		return fmt.Errorf("create season %s: %w", seasonName, err)
+	}
+	log.Printf("Created season %s", seasonName)
+	return nil
+}
+
 func executeRunMode(ctx context.Context, db *gorm.DB, runMode string) error {
 	now := time.Now()
 
@@ -611,7 +655,27 @@ func executeRunMode(ctx context.Context, db *gorm.DB, runMode string) error {
 	txMgr := repository.NewTransactionManager(db)
 
 	switch runMode {
+	case "scraper-season":
+		return ensureUpcomingSeason(ctx, repository.NewSeasonRepository(db), now, os.Getenv("RUN_YEAR"))
+
 	case "scraper-race":
+		// Backfill only: seasons before the F1.com schedule pages exist are read
+		// from the results archive. Scheduled runs never set BACKFILL, so they
+		// always take the normal path below.
+		if backfillMode {
+			if y, err := strconv.Atoi(targetYear); err == nil && y < scrapers.FirstCalendarYear {
+				historicalRaces := scrapers.NewHistoricalRaceService(
+					&seasonRepoAdapter{repo: repository.NewSeasonRepository(db)},
+					&raceRepoAdapter{repo: repository.NewRaceRepository(db)},
+					&raceStatusAdapter{repo: repository.NewRaceStatusRepository(db)},
+					&raceSeasonAdapter{repo: repository.NewRaceSeasonRepository(db)},
+					txMgr,
+					nil,
+				)
+				return historicalRaces.UpdateRacesFromResultsIndex(ctx, targetYear)
+			}
+		}
+
 		raceScraper := scrapers.NewScrapedRaceService(
 			"",
 			&seasonRepoAdapter{repo: repository.NewSeasonRepository(db)},
@@ -658,6 +722,15 @@ func executeRunMode(ctx context.Context, db *gorm.DB, runMode string) error {
 		})
 
 	case "scraper-race-result":
+		var targetDriverID *uuid.UUID
+		if rawDriverID := strings.TrimSpace(os.Getenv("BACKFILL_DRIVER_ID")); rawDriverID != "" {
+			parsedID, err := uuid.Parse(rawDriverID)
+			if err != nil {
+				return fmt.Errorf("invalid BACKFILL_DRIVER_ID %q: %w", rawDriverID, err)
+			}
+			targetDriverID = &parsedID
+		}
+
 		resultScraper := scrapers.NewScrapedRaceResultService(
 			"",
 			&driverRepoAdapter{repo: repository.NewDriverRepository(db)},
@@ -668,7 +741,7 @@ func executeRunMode(ctx context.Context, db *gorm.DB, runMode string) error {
 			nil,
 		)
 		return forEachSeason(seasons, func(year string) error {
-			return resultScraper.UpdatePendingRaceResults(ctx, year)
+			return resultScraper.UpdatePendingRaceResultsForDriver(ctx, year, targetDriverID)
 		})
 
 	default:

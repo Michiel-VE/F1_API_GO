@@ -182,6 +182,32 @@ func (r *RaceRepository) FindAllFinishedRacesMissingResults(ctx context.Context,
 	return races, err
 }
 
+func (r *RaceRepository) FindAllFinishedRacesMissingResultsForDriver(ctx context.Context, now time.Time, year string, driverID uuid.UUID) ([]models.Race, error) {
+	query := `
+		SELECT r.* FROM f1_api.race r
+		JOIN f1_api.race_status rs ON r.status_id = rs.id
+		JOIN f1_api.race_season rsj ON r.id = rsj.race_id
+		JOIN f1_api.season s ON rsj.season_id = s.id
+		WHERE s.season_name = ?
+		AND r.race_end_date < ?
+		AND rs.name = 'COMPLETED'
+		AND r.name NOT ILIKE '%TESTING%'
+		AND r.name NOT ILIKE '%PRE-SEASON%'
+		AND r.name NOT ILIKE 'CALLED OFF%'
+		AND r.name NOT ILIKE '%CANCELLED%'
+		AND r.name NOT ILIKE '%CANCELED%'
+		AND NOT EXISTS (
+			SELECT 1 FROM f1_api.driver_race_result drr
+			WHERE drr.race_id = r.id
+			AND drr.driver_id = ?
+		)
+		ORDER BY r.race_end_date ASC`
+
+	var races []models.Race
+	err := DBFrom(ctx, r.db).Raw(query, year, now.Add(-raceEndGrace), driverID).Find(&races).Error
+	return races, err
+}
+
 func (r *RaceRepository) FindFirstFinishedRaceMissingResults(ctx context.Context, now time.Time, year string) (*models.Race, error) {
 	races, err := r.FindAllFinishedRacesMissingResults(ctx, now, year)
 	if err != nil || len(races) == 0 {
