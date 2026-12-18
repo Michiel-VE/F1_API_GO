@@ -6,6 +6,7 @@ import (
 
 	"f1-api-go/internal/models"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -32,5 +33,8 @@ func (r *SeasonRepository) FindBySeasonName(ctx context.Context, year string) (*
 }
 
 func (r *SeasonRepository) Save(ctx context.Context, season *models.Season) error {
+	if season.ID == uuid.Nil {
+		season.ID = uuid.New()
+	}
 	return DBFrom(ctx, r.db).Save(season).Error
 }
