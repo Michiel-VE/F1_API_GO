@@ -259,7 +259,7 @@ resource "aws_lambda_function" "season_scheduler" {
 
 resource "aws_cloudwatch_event_rule" "season_schedule" {
   name                = "f1-api-season-schedule"
-  schedule_expression = "cron(35 16 18 12 ? *)"
+  schedule_expression = "cron(0 3 15 12 ? *)"
 }
 
 resource "aws_cloudwatch_event_target" "season_target" {
